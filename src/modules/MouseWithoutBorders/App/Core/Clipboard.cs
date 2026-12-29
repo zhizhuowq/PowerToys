@@ -40,7 +40,11 @@ internal static class Clipboard
 
     internal const uint BIG_CLIPBOARD_DATA_TIMEOUT = 30000;
     private const uint MAX_CLIPBOARD_DATA_SIZE_CAN_BE_SENT_INSTANTLY_TCP = 1024 * 1024; // 1MB
-    private const uint MAX_CLIPBOARD_FILE_SIZE_CAN_BE_SENT = 100 * 1024 * 1024; // 100MB
+
+    // FORK PATCH (P2-1): the transfer path is already fully streaming
+    // (WriteClipboardPayload -> AuthenticatedStream.CompleteWriting), so the old 100 MB
+    // ceiling was a pure policy choice, not a memory constraint. Raise it to 2 GiB.
+    private const uint MAX_CLIPBOARD_FILE_SIZE_CAN_BE_SENT = 2U * 1024 * 1024 * 1024; // 2 GiB
     private const int TEXT_HEADER_SIZE = 12;
     private const int DATA_SIZE = 48;
     private const string TEXT_TYPE_SEP = "{4CFF57F7-BEDD-43d5-AE8F-27A61E886F2F}";
@@ -426,7 +430,7 @@ internal static class Clipboard
                         else
                         {
                             lease.Dispose();
-                            LastDragDropFile = filePath + " - File too big (greater than 100MB), please drag and drop the file instead!";
+                            LastDragDropFile = filePath + " - File too big (greater than the size limit), please drag and drop the file instead!";
                             Common.SendClipboardBeat();
                             Logger.Log("Clipboard: File too big: " + filePath);
                         }

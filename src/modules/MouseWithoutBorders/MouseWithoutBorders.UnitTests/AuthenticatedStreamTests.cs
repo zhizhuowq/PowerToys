@@ -3,6 +3,7 @@
 // See the LICENSE file in the project root for more information.
 
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using MouseWithoutBorders.Core;
 
@@ -196,6 +197,40 @@ public sealed class AuthenticatedStreamTests
                 check(client, server, requests);
             }
         });
+    }
+
+    [TestMethod]
+    public async Task HandshakeCostIsMeasuredAndBounded()
+    {
+        var stopwatch = new Stopwatch();
+
+        stopwatch.Restart();
+        await WithSession((_, _, _, _) => { });
+        long firstHandshakeMs = stopwatch.ElapsedMilliseconds;
+
+        stopwatch.Restart();
+        await WithSession((client, server, _, _) =>
+        {
+            client.Write("probe"u8);
+            client.CompleteWriting();
+            AssertPayload(server, "probe"u8);
+        });
+        long reconnectWithPayloadMs = stopwatch.ElapsedMilliseconds;
+
+        string timing = $"MWB-TIMING first-handshake={firstHandshakeMs}ms reconnect+payload={reconnectWithPayloadMs}ms";
+        Console.WriteLine(timing);
+
+        // The MTP runner does not surface stdout in this setup, so also drop the numbers on disk.
+        try
+        {
+            File.AppendAllText(Path.Combine(Path.GetTempPath(), "mwb-handshake-timing.txt"), timing + Environment.NewLine);
+        }
+        catch
+        {
+        }
+
+        Assert.IsTrue(firstHandshakeMs < 10_000, $"first handshake took {firstHandshakeMs} ms");
+        Assert.IsTrue(reconnectWithPayloadMs < 10_000, $"reconnect+payload took {reconnectWithPayloadMs} ms");
     }
 
     private static async Task WithSession(Action<AuthenticatedStream, AuthenticatedStream, Loopback, Loopback> check, bool isClipboard = false, string pairingKey = PairingKey)
