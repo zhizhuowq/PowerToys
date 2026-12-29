@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation
+// Copyright (c) Microsoft Corporation
 // The Microsoft Corporation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -48,11 +48,29 @@ namespace MouseWithoutBorders.Class
         {
             int tryCount = 6;
 
+            // FORK PATCH (P1-10, diagnostics only): how much of this retry budget is actually needed.
+            // The budget is 6 x 500 ms = 3 s, and it is the dominant term when two MWB instances race
+            // for the same port (measured: ~4.18 s per cycle, of which ~3 s is spent here). Nobody has
+            // ever measured whether a real handover needs all of it, because the successful case was
+            // silent. Logging costs nothing and turns that question into data: attempt number and
+            // elapsed time on success-after-retry, and the total on give-up. Behaviour is unchanged.
+            int attempt = 0;
+            int attemptBudget = tryCount + 1;
+            long retryStartedAt = Common.GetTick();
+
             do
             {
+                attempt++;
+
                 try
                 {
                     server.Start();
+
+                    if (attempt > 1)
+                    {
+                        Logger.Log($"P1-10: listening on port {Name} succeeded on attempt {attempt}/{attemptBudget} after {Common.GetTick() - retryStartedAt} ms of retrying (each retry waits 500 ms).");
+                    }
+
                     break;
                 }
                 catch (SocketException e)
@@ -70,6 +88,8 @@ namespace MouseWithoutBorders.Class
                             Thread.Sleep(500);
                             continue;
                         }
+
+                        Logger.Log($"P1-10: gave up listening on port {Name} after {attempt} attempt(s) / {Common.GetTick() - retryStartedAt} ms; the port stayed busy for the whole budget.");
 
                         if (!WinAPI.IsMyDesktopActive())
                         {

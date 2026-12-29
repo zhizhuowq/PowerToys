@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation
+// Copyright (c) Microsoft Corporation
 // The Microsoft Corporation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -10,6 +10,7 @@
 //     2009-... modified by Truong Do (TruongDo).
 //     2023- Included in PowerToys.
 // </history>
+using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -51,6 +52,25 @@ namespace MouseWithoutBorders.Class
         private static uint SendInputEx(NativeMethods.INPUT input)
         {
             Common.PaintCount = 0;
+
+            // FORK PATCH (P1-8, experimental): if we are not on the input desktop (locked /
+            // secure desktop) try to attach this thread to it so SendInput can reach the logon UI.
+            // Gated by the experimental switch and by the "already inactive" condition, so the
+            // normal path is byte-for-byte the same as upstream.
+            if (WinAPI.KeepConnectionExperimental && !WinAPI.IsMyDesktopActive())
+            {
+                _ = WinAPI.TryAttachToInputDesktop();
+            }
+
+            // FORK PATCH (P1-11): when the input desktop is no longer ours (locked / credential UI)
+            // the resident default instance cannot inject locally (SendInput is denied). Forward the
+            // event to the SYSTEM winlogon-desktop executor over the injector pipe instead; if the
+            // executor is unavailable fall through to the existing local path (previous behaviour).
+            bool desktopActive = WinAPI.IsMyDesktopActive();
+            if (!Common.RunOnLogonDesktop && !desktopActive && TryForwardInjector(input))
+            {
+                return 1;
+            }
 
             uint rv = 0;
             if (Common.Is64bitOS)
@@ -103,6 +123,118 @@ namespace MouseWithoutBorders.Class
             }
 
             return rv;
+        }
+
+        /// <summary>
+        /// FORK PATCH (P1-11): translate the prepared SendInput struct (mouse or keyboard) into the
+        /// injector IPC request understood by the SYSTEM winlogon-desktop executor. The executor
+        /// replays the raw SendInput flags on its own desktop. Mouse flags arrive as MOUSEEVENTF
+        /// bits; convert them back to the WM_* event ids the executor switches on (same mapping as
+        /// SendMouse). Note that the event must carry exactly one WM_* id.
+        /// Returns true only when the executor acknowledged the injection.
+        /// </summary>
+        private static bool TryForwardInjector(NativeMethods.INPUT input)
+        {
+            try
+            {
+                if (input.type == 1)
+                {
+                    // KEYBDDATA.dwFlags carries LLKHF UP/EXTENDED bits; the executor converts those.
+                    int keyFlags = ((input.ki.dwFlags & (int)NativeMethods.KEYEVENTF.KEYUP) != 0 ? (int)WM.LLKHF.UP : 0)
+                                 | ((input.ki.dwFlags & (int)NativeMethods.KEYEVENTF.EXTENDEDKEY) != 0 ? (int)WM.LLKHF.EXTENDED : 0);
+                    return InjectorIpc.TrySend(InjectorIpcClientRequest.Key(input.ki.wVk, keyFlags));
+                }
+
+                int wmEvent = MouseFlagsToWmEvent(input.mi.dwFlags);
+                if (wmEvent == 0)
+                {
+                    Logger.Log("P1-11: injector forward skipped, unrecognised mouse flags=0x" + input.mi.dwFlags.ToString("X", CultureInfo.InvariantCulture));
+                    return false;
+                }
+
+                bool forwarded = InjectorIpc.TrySend(InjectorIpcClientRequest.Mouse(input.mi.dx, input.mi.dy, input.mi.mouseData, wmEvent));
+                if (!forwarded)
+                {
+                    Logger.Log("P1-11: mouse forward failed (x=" + input.mi.dx.ToString(CultureInfo.InvariantCulture) + ", y=" + input.mi.dy.ToString(CultureInfo.InvariantCulture) + ", wm=0x" + wmEvent.ToString("X", CultureInfo.InvariantCulture) + ")");
+                }
+
+                return forwarded;
+            }
+            catch (Exception e)
+            {
+                Logger.Log("P1-11: TryForwardInjector failed: " + e.Message);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// FORK PATCH (P1-11): map the MOUSEEVENTF bits produced by SendMouse back to the WM_* id the
+        /// executor's InjectMouse switches on. Returns 0 when the flags carry no recognised event.
+        /// </summary>
+        internal static int MouseFlagsToWmEvent(int flags)
+        {
+            if ((flags & (int)NativeMethods.MOUSEEVENTF.MOVE) != 0 &&
+                (flags & (int)NativeMethods.MOUSEEVENTF.ABSOLUTE) != 0 &&
+                (flags & ((int)NativeMethods.MOUSEEVENTF.LEFTDOWN | (int)NativeMethods.MOUSEEVENTF.LEFTUP |
+                          (int)NativeMethods.MOUSEEVENTF.RIGHTDOWN | (int)NativeMethods.MOUSEEVENTF.RIGHTUP |
+                          (int)NativeMethods.MOUSEEVENTF.MIDDLEDOWN | (int)NativeMethods.MOUSEEVENTF.MIDDLEUP |
+                          (int)NativeMethods.MOUSEEVENTF.XDOWN | (int)NativeMethods.MOUSEEVENTF.XUP |
+                          (int)NativeMethods.MOUSEEVENTF.WHEEL | (int)NativeMethods.MOUSEEVENTF.HWHEEL)) == 0)
+            {
+                return WM.WM_MOUSEMOVE;
+            }
+
+            if ((flags & (int)NativeMethods.MOUSEEVENTF.LEFTDOWN) != 0)
+            {
+                return WM.WM_LBUTTONDOWN;
+            }
+
+            if ((flags & (int)NativeMethods.MOUSEEVENTF.LEFTUP) != 0)
+            {
+                return WM.WM_LBUTTONUP;
+            }
+
+            if ((flags & (int)NativeMethods.MOUSEEVENTF.RIGHTDOWN) != 0)
+            {
+                return WM.WM_RBUTTONDOWN;
+            }
+
+            if ((flags & (int)NativeMethods.MOUSEEVENTF.RIGHTUP) != 0)
+            {
+                return WM.WM_RBUTTONUP;
+            }
+
+            if ((flags & (int)NativeMethods.MOUSEEVENTF.MIDDLEDOWN) != 0)
+            {
+                return WM.WM_MBUTTONDOWN;
+            }
+
+            if ((flags & (int)NativeMethods.MOUSEEVENTF.MIDDLEUP) != 0)
+            {
+                return WM.WM_MBUTTONUP;
+            }
+
+            if ((flags & (int)NativeMethods.MOUSEEVENTF.XDOWN) != 0)
+            {
+                return WM.WM_XBUTTONDOWN;
+            }
+
+            if ((flags & (int)NativeMethods.MOUSEEVENTF.XUP) != 0)
+            {
+                return WM.WM_XBUTTONUP;
+            }
+
+            if ((flags & (int)NativeMethods.MOUSEEVENTF.WHEEL) != 0)
+            {
+                return WM.WM_MOUSEWHEEL;
+            }
+
+            if ((flags & (int)NativeMethods.MOUSEEVENTF.HWHEEL) != 0)
+            {
+                return WM.WM_MOUSEHWHEEL;
+            }
+
+            return 0;
         }
 
         internal static void SendKey(KEYBDDATA kd)

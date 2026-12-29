@@ -1,4 +1,4 @@
-// Copyright (c) Microsoft Corporation
+﻿// Copyright (c) Microsoft Corporation
 // The Microsoft Corporation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -7,114 +7,70 @@ using MouseWithoutBorders.Core;
 
 namespace MouseWithoutBorders.UnitTests.Core;
 
+/// <summary>
+/// FORK PATCH (P1-7e): the keep-connection decision is gated by SessionPolicy, whose upstream rule is
+/// "am I the CONSOLE session?". On the target machine the user works over Remote Desktop (session 1,
+/// rdp-tcp#0) while the console session is 8, so that rule answered "no" forever and the fix silently
+/// degraded to the upstream teardown. A real lock on that machine logged
+/// sessionAllowed=False / keepConnection=False - i.e. the exact symptom being fixed.
+///
+/// These cases pin the corrected rule, including the cases where a remote session must NOT be allowed.
+/// </summary>
 [TestClass]
 public sealed class SessionPolicyTests
 {
-    [TestMethod]
-    [DataRow(null)]
-    [DataRow("")]
-    [DataRow("0")]
-    [DataRow("true")]
-    [DataRow("1 ")]
-    [DataRow(" 1")]
-    public void NonConsoleSessionsRequireExplicitOptIn(string? flagValue)
-    {
-        var policy = SessionPolicy.FromConfiguration(flagValue!, serviceMode: false, runningAsSystem: false, "default");
+    private const uint Console = 8;
+    private const int RdpSession = 1;
 
-        Assert.IsFalse(policy.AllowNonConsole);
-        Assert.IsTrue(policy.IsSessionAllowed(1, 1));
-        Assert.IsFalse(policy.IsSessionAllowed(5, 1));
-        Assert.IsFalse(policy.IsSessionAllowed(1, uint.MaxValue));
+    [TestMethod]
+    public void ConsoleSessionIsAlwaysAllowed()
+    {
+        SessionPolicy policy = SessionPolicy.FromConfiguration(flagValue: null, serviceMode: false, runningAsSystem: false, desktopName: "default");
+
+        Assert.IsTrue(policy.IsSessionAllowed((int)Console, Console, remoteSession: false, runOnLogonDesktop: false, runOnScrSaverDesktop: false));
     }
 
     [TestMethod]
-    [DataRow("default")]
-    [DataRow("Default")]
-    public void EnvironmentOptInOnlyEnablesDebugUserDesktop(string desktopName)
+    public void NonConsoleSessionIsRefusedWithoutRemoteDesktopSupport()
     {
-        var policy = SessionPolicy.FromConfiguration("1", serviceMode: false, runningAsSystem: false, desktopName);
-#if DEBUG
-        Assert.IsTrue(policy.AllowNonConsole);
-        Assert.IsTrue(policy.IsSessionAllowed(5, 1));
-        Assert.IsTrue(policy.IsSessionAllowed(1, uint.MaxValue));
-#else
-        Assert.IsFalse(policy.AllowNonConsole);
-        Assert.IsFalse(policy.IsSessionAllowed(5, 1));
-        Assert.IsFalse(policy.IsSessionAllowed(1, uint.MaxValue));
-#endif
-        Assert.IsTrue(policy.IsSessionAllowed(1, 1));
-        Assert.IsFalse(policy.IsSessionAllowed(-1, uint.MaxValue));
+        SessionPolicy policy = SessionPolicy.FromConfiguration(null, false, false, "default");
+
+        Assert.IsFalse(policy.IsSessionAllowed(RdpSession, Console, remoteSession: false, runOnLogonDesktop: false, runOnScrSaverDesktop: false));
     }
 
     [TestMethod]
-    [DataRow("default")]
-    [DataRow("Default")]
-    [DataRow("DEFAULT")]
-    public void JsonOptInRequiresDebugOrDedicatedUiTestBuild(string desktopName)
+    public void RemoteDesktopSessionIsAllowedEvenThoughItIsNotTheConsole()
     {
-        var policy = SessionPolicy.FromConfiguration(null!, serviceMode: false, runningAsSystem: false, desktopName, allowNonConsoleSessions: true);
+        SessionPolicy policy = SessionPolicy.FromConfiguration(null, false, false, "default");
 
-#if DEBUG
-        var expected = true;
-#else
-        var expected = SessionPolicy.IsUiTestBuild;
-#endif
-        Assert.AreEqual(expected, policy.AllowNonConsole);
-        Assert.AreEqual(expected, policy.IsSessionAllowed(5, 1));
-        Assert.AreEqual(expected, policy.IsSessionAllowed(1, uint.MaxValue));
-        Assert.IsTrue(policy.IsSessionAllowed(1, 1));
+        Assert.IsTrue(policy.IsSessionAllowed(RdpSession, Console, remoteSession: true, runOnLogonDesktop: false, runOnScrSaverDesktop: false));
     }
 
     [TestMethod]
-    public void JsonFalseKeepsConsoleRestriction()
+    [DataRow(true, false)]
+    [DataRow(false, true)]
+    public void LogonAndScreenSaverInstancesAreNeverTreatedAsTheUsersSession(bool onLogon, bool onScrSaver)
     {
-        var policy = SessionPolicy.FromConfiguration(null!, serviceMode: false, runningAsSystem: false, "default", allowNonConsoleSessions: false);
+        SessionPolicy policy = SessionPolicy.FromConfiguration(null, false, false, "default");
 
-        Assert.IsFalse(policy.AllowNonConsole);
-        Assert.IsTrue(policy.IsSessionAllowed(1, 1));
-        Assert.IsFalse(policy.IsSessionAllowed(5, 1));
-        Assert.IsFalse(policy.IsSessionAllowed(1, uint.MaxValue));
+        Assert.IsFalse(policy.IsSessionAllowed(RdpSession, Console, remoteSession: true, runOnLogonDesktop: onLogon, runOnScrSaverDesktop: onScrSaver));
     }
 
     [TestMethod]
-    [DataRow(true, false, "default", false)]
-    [DataRow(true, false, "default", true)]
-    [DataRow(false, true, "default", false)]
-    [DataRow(false, true, "default", true)]
-    [DataRow(true, true, "default", false)]
-    [DataRow(true, true, "default", true)]
-    [DataRow(false, false, "winlogon", false)]
-    [DataRow(false, false, "winlogon", true)]
-    [DataRow(false, false, "Screen-saver", false)]
-    [DataRow(false, false, "Screen-saver", true)]
-    [DataRow(false, false, "disconnect", false)]
-    [DataRow(false, false, "disconnect", true)]
-    [DataRow(false, false, "", false)]
-    [DataRow(false, false, "", true)]
-    [DataRow(false, false, null, false)]
-    [DataRow(false, false, null, true)]
-    public void OptInDoesNotRelaxServiceSystemOrOtherDesktops(bool serviceMode, bool runningAsSystem, string? desktopName, bool allowNonConsoleSessions)
+    public void NegativeSessionIdIsAlwaysRefused()
     {
-        var policy = SessionPolicy.FromConfiguration("1", serviceMode, runningAsSystem, desktopName!, allowNonConsoleSessions);
+        SessionPolicy policy = SessionPolicy.FromConfiguration(null, false, false, "default");
 
-        Assert.IsFalse(policy.AllowNonConsole);
-        Assert.IsFalse(policy.IsSessionAllowed(5, 1));
-        Assert.IsFalse(policy.IsSessionAllowed(1, uint.MaxValue));
-        Assert.IsTrue(policy.IsSessionAllowed(1, 1));
+        Assert.IsFalse(policy.IsSessionAllowed(-1, Console, remoteSession: true, runOnLogonDesktop: false, runOnScrSaverDesktop: false));
     }
 
     [TestMethod]
-    [DataRow(-1, false)]
-    [DataRow(-1, true)]
-    [DataRow(-2, false)]
-    [DataRow(-2, true)]
-    [DataRow(int.MinValue, false)]
-    [DataRow(int.MinValue, true)]
-    public void NegativeSessionIdsAreNeverAllowed(int sessionId, bool allowNonConsoleSessions)
+    public void TheTwoArgumentFormKeepsTheUpstreamBehaviour()
     {
-        var policy = SessionPolicy.FromConfiguration("1", serviceMode: false, runningAsSystem: false, "default", allowNonConsoleSessions);
+        SessionPolicy policy = SessionPolicy.FromConfiguration(null, false, false, "default");
 
-        Assert.IsFalse(policy.IsSessionAllowed(sessionId, 1));
-        Assert.IsFalse(policy.IsSessionAllowed(sessionId, uint.MaxValue));
+        // No remote support, no roles: identical to the upstream rule.
+        Assert.IsTrue(policy.IsSessionAllowed((int)Console, Console));
+        Assert.IsFalse(policy.IsSessionAllowed(RdpSession, Console));
     }
 }

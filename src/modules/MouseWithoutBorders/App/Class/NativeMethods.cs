@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation
+// Copyright (c) Microsoft Corporation
 // The Microsoft Corporation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -440,6 +440,14 @@ namespace MouseWithoutBorders.Class
 
         [DllImport("user32.dll", SetLastError = true)]
         internal static extern IntPtr OpenInputDesktop(uint dwFlags, [MarshalAs(UnmanagedType.Bool)] bool fInherit, uint dwDesiredAccess);
+
+        // FORK PATCH (P1-7e): tells us whether this process runs inside a Remote Desktop session. MWB's
+        // session policy assumes the CONSOLE session; on a machine driven over RDP the user's session is
+        // never the console session, so that assumption silently disables the keep-connection logic.
+        internal const int SM_REMOTESESSION = 0x1000;
+
+        [DllImport("user32.dll")]
+        internal static extern int GetSystemMetrics(int nIndex);
 
         [DllImport("user32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]

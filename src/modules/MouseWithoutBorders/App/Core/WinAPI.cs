@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation
+// Copyright (c) Microsoft Corporation
 // The Microsoft Corporation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -354,13 +354,182 @@ internal static class WinAPI
 
     internal static bool IsCurrentSessionAllowed()
     {
+        // FORK PATCH (P1-7e): the Remote Desktop case is part of the rule now, so it is testable
+        // (SessionPolicyTests) instead of living in this Win32 wrapper.
         return SessionPolicy.Current.IsSessionAllowed(
             Common.CurrentProcess.SessionId,
-            NativeMethods.WTSGetActiveConsoleSessionId());
+            NativeMethods.WTSGetActiveConsoleSessionId(),
+            remoteSession: IsRemoteSession(),
+            runOnLogonDesktop: Common.RunOnLogonDesktop,
+            runOnScrSaverDesktop: Common.RunOnScrSaverDesktop);
+    }
+
+    /// <summary>True when this process is running inside a Remote Desktop session.</summary>
+    internal static bool IsRemoteSession()
+    {
+        try
+        {
+            return NativeMethods.GetSystemMetrics(NativeMethods.SM_REMOTESESSION) != 0;
+        }
+        catch (Exception e)
+        {
+            Logger.LogDebug("IsRemoteSession: " + e.Message);
+            return false;
+        }
     }
 
     internal static bool IsMyDesktopActive()
     {
         return NativeMethods.GetCursorPos(ref p);
+    }
+
+    // FORK PATCH (P1-8, experimental): when the input desktop is the secure desktop, try to move
+    // the calling thread onto it so SendInput can reach the logon UI. Only attempted when the
+    // experimental switch is on AND we are demonstrably not on the input desktop, so normal
+    // operation is untouched; on any failure we fall back to the previous behaviour.
+    internal static bool KeepConnectionExperimental { get; } =
+        string.Equals(Environment.GetEnvironmentVariable("MWB_KEEP_CONNECTION_ON_SECURE_DESKTOP"), "1", StringComparison.Ordinal);
+
+    private static IntPtr inputDesktopForInjection;
+
+    private static bool attachOutcomeLogged;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetThreadDesktop(IntPtr hDesktop);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+    private static extern bool CloseDesktop(IntPtr hDesktop);
+
+    internal static bool TryAttachToInputDesktop()
+    {
+        if (IsMyDesktopActive())
+        {
+            return true;
+        }
+
+        try
+        {
+            if (inputDesktopForInjection != IntPtr.Zero)
+            {
+                return true;
+            }
+
+            // DESKTOP_READOBJECTS | DESKTOP_ENUMERATE | DESKTOP_WRITEOBJECTS
+            IntPtr h = NativeMethods.OpenInputDesktop(0, false, 0x0001 | 0x0040 | 0x0080);
+            if (h == IntPtr.Zero)
+            {
+                LogAttachOutcomeOnce(false, System.Runtime.InteropServices.Marshal.GetLastWin32Error(), "OpenInputDesktop");
+                return false;
+            }
+
+            if (!SetThreadDesktop(h))
+            {
+                LogAttachOutcomeOnce(false, System.Runtime.InteropServices.Marshal.GetLastWin32Error(), "SetThreadDesktop");
+                CloseDesktop(h);
+                return false;
+            }
+
+            inputDesktopForInjection = h;
+            LogAttachOutcomeOnce(true, 0, null);
+            return true;
+        }
+        catch (Exception e)
+        {
+            Logger.Log(e);
+            return false;
+        }
+    }
+
+    // FORK PATCH (P1-8): log the outcome ONCE per process at a severity that survives normal
+    // logging, so a real lock-screen test leaves an unambiguous trace of whether injection
+    // into the secure desktop is actually possible on the target machine.
+    private static void LogAttachOutcomeOnce(bool success, int error, string stage)
+    {
+        if (attachOutcomeLogged)
+        {
+            return;
+        }
+
+        attachOutcomeLogged = true;
+        if (success)
+        {
+            Logger.Log("P1-8: attached the injection thread to the input desktop; secure-desktop input is active.");
+        }
+        else
+        {
+            Logger.Log($"P1-8: could not attach to the input desktop ({stage} failed, err={error}); secure-desktop input will not work.");
+        }
+    }
+
+    /// <summary>
+    /// FORK PATCH (P1-8): a probe that answers "do the two Win32 calls work in THIS session?"
+    /// separately from "will they work against the secure desktop?", which still needs a real lock.
+    ///
+    /// It runs on a throwaway thread because SetThreadDesktop permanently rebinds the calling thread;
+    /// doing it on the UI thread would be reckless. Nothing is shared with the production path: this
+    /// does not set <c>inputDesktopForInjection</c> and does not consume the once-only log flag, so a
+    /// later real lock-screen attempt still reports its own outcome.
+    /// </summary>
+    internal static bool TryProbeAttachOnDisposableThread(out string inputDesktopName, out int error)
+    {
+        bool attached = false;
+        int setDesktopError = 0;
+        string name = string.Empty;
+
+        // Fully qualified on purpose: "Thread" in this file binds to the project's own
+        // MouseWithoutBorders.Core.Thread wrapper, which has no disposable-thread API.
+        System.Threading.Thread probe = new(() =>
+        {
+            IntPtr h = NativeMethods.OpenInputDesktop(0, false, 0x0001 | 0x0040 | 0x0080);
+            if (h == IntPtr.Zero)
+            {
+                setDesktopError = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                return;
+            }
+
+            try
+            {
+                byte[] buffer = new byte[256];
+                if (NativeMethods.GetUserObjectInformation(h, NativeMethods.UOI_NAME, buffer, buffer.Length, out _))
+                {
+                    name = Common.GetString(buffer).Replace("\0", string.Empty);
+                }
+
+                attached = SetThreadDesktop(h);
+                if (!attached)
+                {
+                    setDesktopError = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                }
+            }
+            finally
+            {
+                _ = CloseDesktop(h);
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "MWB P1-8 probe",
+        };
+
+        try
+        {
+            probe.Start();
+            if (!probe.Join(3000))
+            {
+                // A hung probe must never hold up start-up; report it as a failed stage.
+                attached = false;
+                setDesktopError = -1;
+            }
+        }
+        catch (Exception e)
+        {
+            Logger.Log(e);
+            attached = false;
+            setDesktopError = -1;
+        }
+
+        inputDesktopName = name;
+        error = setDesktopError;
+        return attached;
     }
 }

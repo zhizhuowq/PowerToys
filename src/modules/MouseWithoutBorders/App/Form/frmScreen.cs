@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation
+// Copyright (c) Microsoft Corporation
 // The Microsoft Corporation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -298,6 +298,13 @@ namespace MouseWithoutBorders
 
         private long count = 21;
 
+        // FORK PATCH (P1-9): the reconnect delay now lives in Core/ReconnectPolicy so that both
+        // call sites (P1-9a reset branch, P1-9b counter-driven branch) provably share one source
+        // of truth, it is covered by unit tests, and it can be A/B compared on real machines via
+        // MWB_REOPEN_DELAY_MS without rebuilding (1000 = upstream baseline).
+
+        // FORK PATCH (P1-7b): the keep/tear-down decision lives in Core/SecureDesktopPolicy so it
+        // can be unit tested without a desktop switch.
         // private bool checkForNewVersion;
 #if USING_FORM
         private static frmLogon fLogon = null;
@@ -321,12 +328,43 @@ namespace MouseWithoutBorders
             {
                 if (!WinAPI.IsMyDesktopActive() || !WinAPI.IsCurrentSessionAllowed())
                 {
+                    // P1-7d: this block runs on every 100 ms tick while the desktop stays inactive, so the
+                    // diagnostic below must fire only on the transition - otherwise a locked screen would
+                    // add about ten identical lines per second.
+                    bool desktopJustWentInactive = !myDesktopNotActive;
                     myDesktopNotActive = true;
 
                     SocketStuff sk = Common.Sk;
 
                     // We are not on application desktop
-                    if (sk != null)
+                    // FORK PATCH (P1-7): when the session is still ours, keep the connections
+                    // instead of tearing them down; only stop injecting into this desktop.
+                    bool keepConnection = sk != null && SecureDesktopPolicy.DecideNow(
+                        WinAPI.KeepConnectionExperimental,
+                        WinAPI.IsCurrentSessionAllowed(),
+                        Common.RunOnLogonDesktop,
+                        Common.RunOnScrSaverDesktop);
+
+                    // FORK PATCH (P1-7d): record the moment the decision is actually made. Until now only
+                    // the startup probe was visible, so a real lock could not prove whether the branch ran
+                    // at all - and "nothing in the log" was indistinguishable from "the branch never
+                    // executed" (e.g. because this instance owns no socket). socketPresent explains the
+                    // second case explicitly.
+                    if (desktopJustWentInactive)
+                    {
+                        Logger.Log($"P1-7b: desktop became inactive -> socketPresent={sk != null}, sessionAllowed={WinAPI.IsCurrentSessionAllowed()}, experimental={WinAPI.KeepConnectionExperimental}, forceTearDown={SecureDesktopPolicy.ForceTearDownOnSecureDesktop}, keepConnection={keepConnection}.");
+                    }
+
+                    if (keepConnection)
+                    {
+                        InputSimulation.ResetSystemKeyFlags();
+
+                        Common.DoSomethingInTheInputCallbackThread(() =>
+                        {
+                            Common.Hook?.ResetLastSwitchKeys();
+                        });
+                    }
+                    else if (sk != null)
                     {
                         turnedOff = true;
                         Common.SecondOpenSocketTry = false;
@@ -424,11 +462,19 @@ namespace MouseWithoutBorders
 
                     if ((count % 2) == 0)
                     {
-                        if (InitAndCleanup.PleaseReopenSocket == 10 || (InitAndCleanup.PleaseReopenSocket > 0 && count > 0 && count % 300 == 0))
+                        // FORK PATCH (P1-2): helperTimer.Interval is 100 ms, so `count % 300`
+                        // meant an automatic reconnect attempt only every ~30 s. Use ~3 s instead
+                        // so recovery does not depend on the user bumping the screen edge.
+                        if (InitAndCleanup.PleaseReopenSocket == 10 || (InitAndCleanup.PleaseReopenSocket > 0 && count > 0 && count % 30 == 0))
                         {
                             if (!Common.AtLeastOneSocketEstablished() || InitAndCleanup.PleaseReopenSocket == 10)
                             {
-                                Thread.Sleep(1000);
+                                // FORK PATCH (P1-9b): this branch is entered when the network comes
+                                // back (ScheduleReopenSocketsDueToNetworkChanges sets the counter to
+                                // 10) or on the periodic positive-counter retry. Upstream slept a
+                                // hard-coded 1000 ms here before even trying, which delayed recovery
+                                // after resume/unlock by a full second per attempt.
+                                Thread.Sleep(ReconnectPolicy.DelayMs);
                                 if (InitAndCleanup.PleaseReopenSocket > 0)
                                 {
                                     InitAndCleanup.PleaseReopenSocket--;
@@ -457,8 +503,21 @@ namespace MouseWithoutBorders
                         else if (InitAndCleanup.PleaseReopenSocket == InitAndCleanup.REOPEN_WHEN_WSAECONNRESET)
                         {
                             InitAndCleanup.PleaseReopenSocket = 0;
-                            Thread.Sleep(1000);
+
+                            long resetSeenAt = InitAndCleanup.ReopenRequestTick;
+                            InitAndCleanup.ReopenRequestTick = 0;
+
+                            // FORK PATCH (P1-9): this hard-coded 1 s sleep sits directly on the
+                            // peer-visible reconnect path (a reset is detected within ~200 ms by the
+                            // 100 ms timer, then this delay, then UpdateClientSockets). Measured
+                            // connect+handshake is ~80 ms, so the sleep dominated the recovery time.
+                            Thread.Sleep(ReconnectPolicy.DelayMs);
                             MachineStuff.UpdateClientSockets("REOPEN_WHEN_WSAECONNRESET");
+
+                            if (resetSeenAt != 0)
+                            {
+                                Logger.Log($"P1-9: client sockets rebuilt {Common.GetTick() - resetSeenAt} ms after the drop was noticed (reconnect delay policy {ReconnectPolicy.DelayMs} ms, upstream was {ReconnectPolicy.UpstreamDelayMs} ms).");
+                            }
                         }
 
                         if (Common.RunOnLogonDesktop)

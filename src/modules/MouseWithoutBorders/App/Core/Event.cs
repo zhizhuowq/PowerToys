@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation
+// Copyright (c) Microsoft Corporation
 // The Microsoft Corporation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -173,7 +173,23 @@ internal static class Event
             // Connection lost, cancel switching
             Logger.LogDebug("No active connection found for " + Logger.MaskName(newDesMachineName));
 
-            // ShowToolTip("No active connection found for [" + newDesMachineName + "]!", 500);
+            // FORK PATCH (P1-1): upstream silently returns here, so the only thing that
+            // ever rebuilt the connection was the user repeatedly bumping the screen edge.
+            // Kick a reconnect immediately and surface the state instead of failing mute.
+            MachineStuff.UpdateClientSockets(nameof(PrepareToSwitchToMachine));
+            ReconnectRequest.RequestImmediateReconnect(Common.GetTick());
+
+            try
+            {
+                Common.ShowToolTip(
+                    "No active connection to [" + newDesMachineName + "], reconnecting...",
+                    800,
+                    showBalloonTip: Setting.Values.ShowClipNetStatus);
+            }
+            catch (Exception tipEx)
+            {
+                Logger.LogDebug("PrepareToSwitchToMachine: tooltip failed: " + tipEx.Message);
+            }
         }
         else
         {

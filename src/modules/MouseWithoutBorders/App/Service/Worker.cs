@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation
+// Copyright (c) Microsoft Corporation
 // The Microsoft Corporation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -78,20 +78,15 @@ namespace MouseWithoutBordersService
                     rv += NativeMethods.CreateProcessAsSystemAccountOnSpecificDesktop(me + " \"winlogon\" " + userLocalAppDataPath, "winlogon", noOfTry) ? 1 : 0;
                     LogDebug("====================");
 
-                    // BEGIN: This may happen in some slow machine, this is a tentative fix
-                    // http://social.msdn.microsoft.com/Forums/en-CA/clr/thread/9f00bdf0-3ea7-4a1f-b5a7-9b5bbc009888
-                    Thread.Sleep(1000);
-
-                    // END
-                    LogDebug($"Executing {me} default, {NativeMethods.WTSGetActiveConsoleSessionId()}");
-                    rv += NativeMethods.CreateProcessAsSystemAccountOnSpecificDesktop(me + " \"default\" " + userLocalAppDataPath, "default", noOfTry) ? 1 : 0;
-
+                    // FORK PATCH (P1-11): the service's job in the forwarding architecture is ONLY to
+                    // provide the SYSTEM winlogon-desktop executor. The SYSTEM "default" instance is
+                    // deliberately NOT started: it cannot read the user's plaintext pairing key
+                    // (SYSTEM uses the DPAPI/protected codec and reports "Missing or unsupported
+                    // encrypted pairing key prefix"), so it never opens the TCP ports, and it would
+                    // hold the per-desktop single-instance event for the Default desktop, causing a
+                    // regular user's fork instance to kill itself as a "second instance".
                     if (appSessionId >= 0 && appSessionId != NativeMethods.WTSGetActiveConsoleSessionId())
                     {
-                        Thread.Sleep(1000);
-                        LogDebug($"Executing {me} default, {(appSessionId >= 0 ? appSessionId : (int)NativeMethods.WTSGetActiveConsoleSessionId())}");
-                        rv += NativeMethods.CreateProcessAsSystemAccountOnSpecificDesktop(me + " \"default\" " + userLocalAppDataPath, "default", noOfTry, appSessionId) ? 1 : 0;
-
                         Thread.Sleep(1000);
                         LogDebug("Executing " + me + " \"winlogon\" on session " + appSessionId.ToString(CultureInfo.InvariantCulture));
                         rv += NativeMethods.CreateProcessAsSystemAccountOnSpecificDesktop(me + " \"winlogon\" " + userLocalAppDataPath, "winlogon", noOfTry, appSessionId) ? 1 : 0;

@@ -66,6 +66,34 @@ internal sealed class SessionPolicy
 
     internal bool IsSessionAllowed(int sessionId, uint activeConsoleSessionId)
     {
-        return sessionId >= 0 && (sessionId == activeConsoleSessionId || AllowNonConsole);
+        return IsSessionAllowed(sessionId, activeConsoleSessionId, remoteSession: false, runOnLogonDesktop: false, runOnScrSaverDesktop: false);
+    }
+
+    /// <summary>
+    /// FORK PATCH (P1-7e): pure form of the session rule, so the Remote Desktop case can be tested.
+    ///
+    /// Upstream's rule is "am I the CONSOLE session?". Measured on the target machine that is false forever:
+    /// the user works over RDP (rdp-tcp#0, session 1) while the console session is 8, so the answer was
+    /// always no and the keep-connection decision always degraded to the upstream teardown. A lock captured
+    /// on that machine logged sessionAllowed=False / keepConnection=False, which is exactly the bug the
+    /// user complains about.
+    ///
+    /// A remote session we are running inside IS the user's interactive session, so it is allowed - except
+    /// for the logon/screensaver instances, whose desktop is their whole purpose and must not be treated
+    /// as the user's session.
+    /// </summary>
+    internal bool IsSessionAllowed(int sessionId, uint activeConsoleSessionId, bool remoteSession, bool runOnLogonDesktop, bool runOnScrSaverDesktop)
+    {
+        if (sessionId < 0)
+        {
+            return false;
+        }
+
+        if (sessionId == activeConsoleSessionId || AllowNonConsole)
+        {
+            return true;
+        }
+
+        return remoteSession && !runOnLogonDesktop && !runOnScrSaverDesktop;
     }
 }

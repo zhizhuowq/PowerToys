@@ -322,15 +322,20 @@ namespace MouseWithoutBorders.Class
                             break;
 
                         case 10048: // WSAEADDRINUSE
-                            sleepSecs = 10;
+                            // FORK PATCH (P1-4): the listening ports 15100/15101 change hands on
+                            // every desktop switch (default <-> winlogon). Whichever instance loses
+                            // the race used to sleep a full 10 s before retrying, which is exactly
+                            // the multi-second "connection lost" window seen on lock and on unlock.
+                            // A 1 s retry makes the handover essentially immediate.
+                            sleepSecs = 1;
 
-                            // It is reasonable to give a try on restarting MwB processes in other sessions.
-                            if (restartCount++ < 5 && WinAPI.IsMyDesktopActive() && !Common.RunOnLogonDesktop && !Common.RunOnScrSaverDesktop)
-                            {
-                                Logger.TelemetryLogTrace("Restarting the service dues to WSAEADDRINUSE.", SeverityLevel.Warning);
-                                Program.StartService();
-                                InitAndCleanup.PleaseReopenSocket = InitAndCleanup.REOPEN_WHEN_WSAECONNRESET;
-                            }
+                            // FORK PATCH (P1-6): upstream responded to WSAEADDRINUSE by calling
+                            // Program.StartService(), which kills EVERY MWB process on the machine
+                            // and restarts the service. During a desktop switch the other desktop's
+                            // instance legitimately holds 15100/15101 for a moment, so that heuristic
+                            // turned a sub-second handover into a multi-second outage and raced with
+                            // the takeover. Just wait for the port; do not kill anything.
+                            restartCount++;
 
                             break;
 
@@ -479,7 +484,7 @@ namespace MouseWithoutBorders.Class
                         }
                     },
                     TimeSpan.FromSeconds(3),
-                    true);
+                    false);
             }
             catch (Exception e)
             {
@@ -1295,6 +1300,14 @@ namespace MouseWithoutBorders.Class
             if (e is ExpectedSocketException se && se.ShouldReconnect)
             {
                 InitAndCleanup.PleaseReopenSocket = InitAndCleanup.REOPEN_WHEN_WSAECONNRESET;
+
+                // FORK PATCH (P1-9): remember when the drop was noticed, so the rebuild can log
+                // its own latency on the machine that actually felt the drop.
+                if (InitAndCleanup.ReopenRequestTick == 0)
+                {
+                    InitAndCleanup.ReopenRequestTick = Common.GetTick();
+                }
+
                 Logger.Log($"MainTCPRoutine: {nameof(FlagReopenSocketIfNeeded)}");
             }
         }
@@ -1702,7 +1715,7 @@ namespace MouseWithoutBorders.Class
                     {
                         pathLease.Dispose();
                         pathLease = null;
-                        leaseValidationHeader = $"{0}*{lastDragDropFile} - File too big (greater than 100MB), please drag and drop the file instead!";
+                        leaseValidationHeader = $"{0}*{lastDragDropFile} - File too big (greater than the size limit), please drag and drop the file instead!";
                     }
                 }
 
@@ -1946,10 +1959,29 @@ namespace MouseWithoutBorders.Class
         private static void WriteClipboardPayload(AuthenticatedStream destination, Stream source)
         {
             byte[] buffer = new byte[Common.NETWORK_STREAM_BUF_SIZE];
+
+            // FORK PATCH (P2-2): report progress locally (log only). The wire format is untouched,
+            // so peers running the upstream build keep working unchanged.
+            TransferProgress progress = null;
+            try
+            {
+                if (source.CanSeek && source.Length > 0)
+                {
+                    long total = source.Length;
+                    progress = new TransferProgress(total, (done, all) =>
+                        Logger.LogDebug($"Clipboard file transfer: {done}/{all} bytes ({done * 100 / all}%)"));
+                }
+            }
+            catch (Exception e)
+            {
+                Logger.LogDebug("WriteClipboardPayload: progress unavailable: " + e.Message);
+            }
+
             int read;
             while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
             {
                 destination.Write(buffer, 0, read);
+                progress?.Add(read);
             }
         }
 

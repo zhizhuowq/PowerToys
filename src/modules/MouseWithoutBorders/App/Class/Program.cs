@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation
+// Copyright (c) Microsoft Corporation
 // The Microsoft Corporation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -250,6 +250,12 @@ namespace MouseWithoutBorders.Class
                 {
                     StartSettingSyncThread();
                 }
+
+                // FORK PATCH (P1-11): the winlogon-desktop instance (SYSTEM) is the partner that
+                // injects forwarded mouse/keyboard events on behalf of the resident desktop
+                // instance while the input desktop is locked. EnsureStarted() is a no-op for any
+                // other instance.
+                Core.InjectorExecutor.EnsureStarted();
 
                 Core.Helper.WndProcCounter++;
 

@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation
+// Copyright (c) Microsoft Corporation
 // The Microsoft Corporation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -28,6 +28,10 @@ internal static class InitAndCleanup
     internal static int REOPEN_WHEN_WSAECONNRESET = -10054;
     internal static int REOPEN_WHEN_HOTKEY = -10055;
     internal static int PleaseReopenSocket;
+
+    // FORK PATCH (P1-9): timestamp of the last "please reopen" request, so the reconnect path can
+    // log how long it actually took on a real machine. 0 means no request is pending.
+    internal static long ReopenRequestTick;
     internal static bool ReopenSocketDueToReadError;
 
     private static DateTime LastResumeSuspendTime { get; set; } = DateTime.UtcNow;
@@ -132,6 +136,52 @@ internal static class InitAndCleanup
         NetworkChange.NetworkAvailabilityChanged += new NetworkAvailabilityChangedEventHandler(NetworkChange_NetworkAvailabilityChanged);
         SystemEvents.PowerModeChanged += new PowerModeChangedEventHandler(SystemEvents_PowerModeChanged);
         PleaseReopenSocket = 9;
+
+        // FORK PATCH (P1-9c): log the effective reconnect delay once at startup. Without this the
+        // MWB_REOPEN_DELAY_MS override could only be observed by causing a real socket drop, which
+        // made an A/B comparison on a live pair of machines impractical to verify. One line here
+        // makes the configured policy visible on any machine, on every start.
+        Logger.Log($"P1-9: reconnect delay policy = {ReconnectPolicy.DelayMs} ms (upstream was {ReconnectPolicy.UpstreamDelayMs} ms; override variable {ReconnectPolicy.DelayOverrideVariable}).");
+
+        // FORK PATCH (P1-7b): report how the keep/tear-down decision WOULD go on this machine, at
+        // startup. The decision itself only runs when the desktop becomes inactive, so without this
+        // line the three-state matrix (service running vs not) could only be confirmed by locking
+        // the screen. Read-only: it probes processes and evaluates the pure decision function for a
+        // simulated lock (session still ours, not the logon/screensaver instance).
+        int serviceProcessCount = SecureDesktopPolicy.CountServiceProcesses();
+        int peerInstances = SecureDesktopPolicy.CountPeerAppInstances();
+        bool wouldKeepOnLock = SecureDesktopPolicy.Decide(
+            WinAPI.KeepConnectionExperimental,
+            sessionAllowed: true,
+            runOnLogonDesktop: false,
+            runOnScrSaverDesktop: false,
+            serviceProcessCount,
+            SecureDesktopPolicy.ForceTearDownOnSecureDesktop);
+
+        // P1-7e: the session fields are the ones that explain a surprising "keepConnection=False" on a
+        // machine whose session is not the console session (e.g. driven over Remote Desktop).
+        Logger.Log($"P1-7b: secure-desktop policy probe -> serviceProcesses={serviceProcessCount}, peerAppInstances={peerInstances}, sessionId={Common.CurrentProcess.SessionId}, activeConsoleSessionId={NativeMethods.WTSGetActiveConsoleSessionId()}, remoteSession={WinAPI.IsRemoteSession()}, sessionAllowedNow={WinAPI.IsCurrentSessionAllowed()}, experimental={WinAPI.KeepConnectionExperimental}, forceTearDown={SecureDesktopPolicy.ForceTearDownOnSecureDesktop}, wouldKeepConnectionOnLock={wouldKeepOnLock}.");
+
+        // FORK PATCH (P1-7c): the honest side effect of keeping the connection.
+        // Upstream hands the ports to the logon-desktop instance on lock, which is also how the lock
+        // screen gets a working pointer. When we keep the connection, that instance cannot bind, so
+        // lock-screen input depends entirely on P1-8 (secure-desktop injection), which is NOT verified.
+        // Measured on the target machine: the service is Stopped yet a "winlogon" instance still runs.
+        // This warning is the only place a user would learn why the lock screen may feel dead, and it
+        // points at the tested escape hatch.
+        if (wouldKeepOnLock && peerInstances > 0 && !SecureDesktopPolicy.ForceTearDownOnSecureDesktop)
+        {
+            Logger.Log($"P1-7c: keeping the connection while {peerInstances} other MWB instance(s) exist. If one of them is the logon-desktop instance it will NOT be able to take the ports, so lock-screen input depends on P1-8 (unverified). If the lock screen turns out to have no pointer, set MWB_FORCE_TEARDOWN_ON_SECURE_DESKTOP=1 to restore the upstream handover.");
+        }
+
+        // FORK PATCH (P1-8): separate the two questions that used to be bundled together.
+        //   stage 1/2 (verifiable here): OpenInputDesktop + SetThreadDesktop work in this session.
+        //   stage 3   (needs a lock):   the same calls succeed against the SECURE desktop.
+        // Without this split, a failed real lock-screen test would be ambiguous: wrong machine
+        // permissions, or broken code?
+        bool probeAttached = WinAPI.TryProbeAttachOnDisposableThread(out string probeDesktop, out int probeError);
+        Logger.Log($"P1-8: attach probe -> attachedOnThrowawayThread={probeAttached}, myDesktop='{WinAPI.GetMyDesktop()}', inputDesktop='{probeDesktop}', err={probeError}, experimental={WinAPI.KeepConnectionExperimental}.");
+
         /* TODO: Telemetry for the matrix? */
     }
 
