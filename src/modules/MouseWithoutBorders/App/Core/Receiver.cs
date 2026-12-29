@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation
+// Copyright (c) Microsoft Corporation
 // The Microsoft Corporation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -193,6 +193,11 @@ internal static class Receiver
 
             case PackageType.NextMachine:
                 Logger.LogDebug("PackageType.NextMachine received!");
+
+                // FORK PATCH (P1-12): the peer asks us to take over control. Info level on purpose: a
+                // missing line here means the request never arrived (peer/network side), which is the
+                // first thing to know when the mouse "does not come over".
+                Logger.Log($"P1-12: NextMachine received (src={package.Src}, des={package.Des}, target={package.Md.WheelDelta}).");
 
                 if (Event.IsSwitchingByMouseEnabled())
                 {

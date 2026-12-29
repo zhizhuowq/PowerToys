@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation
+// Copyright (c) Microsoft Corporation
 // The Microsoft Corporation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -936,6 +936,7 @@ internal static class Common
                                 try
                                 {
                                     sk.TcpSend(t, data);
+                                    LinkWatchdog.NoteSent();
 
                                     if (data.Des != ID.ALL)
                                     {
@@ -966,6 +967,10 @@ internal static class Common
                 if (!connected && data.Des != ID.ALL)
                 {
                     Logger.LogDebug("********** No active connection found for the remote machine! **********" + data.Des.ToString());
+
+                    // FORK PATCH (P1-12): upstream only wrote this at Debug level, so "we could not reach the
+                    // other machine" left no trace in a release build.
+                    LinkWatchdog.NoteDrop("SkSend found no established link for the destination machine");
 
                     if (data.Des == ID.NONE || MachineStuff.RemoveDeadMachines(data.Des))
                     {

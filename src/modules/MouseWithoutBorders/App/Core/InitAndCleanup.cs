@@ -209,6 +209,9 @@ internal static class InitAndCleanup
         Common.helper = new Thread(new ThreadStart(Helper.HelperThread), "Helper Thread");
         Common.helper.SetApartmentState(ApartmentState.STA);
         Common.helper.Start();
+
+        // FORK PATCH (P1-12): periodic link snapshot plus a re-dial when no message link is up.
+        LinkWatchdog.Start();
     }
 
     private static void AskHelperThreadsToExit(int waitTime)

@@ -173,6 +173,11 @@ internal static class Event
             // Connection lost, cancel switching
             Logger.LogDebug("No active connection found for " + Logger.MaskName(newDesMachineName));
 
+            // FORK PATCH (P1-12): this branch cancels the screen-edge switch, which is exactly what
+            // "the mouse did not come over" looks like. Record it with the link state so a real episode
+            // can be explained from a release log (LogDebug above is compiled out in Release).
+            Logger.Log($"P1-12: switch to [{Logger.MaskName(newDesMachineName)}] cancelled, no established link ({LinkWatchdog.DescribeLink()}).");
+
             // FORK PATCH (P1-1): upstream silently returns here, so the only thing that
             // ever rebuilt the connection was the user repeatedly bumping the screen edge.
             // Kick a reconnect immediately and surface the state instead of failing mute.
@@ -198,6 +203,10 @@ internal static class Event
             MachineStuff.SwitchLocation.Y = desMachineXY.Y;
             MachineStuff.SwitchLocation.ResetCount();
             _ = Common.EvSwitch.Set();
+
+            // FORK PATCH (P1-12): paired with the cancel line above so the log shows which of the two
+            // paths a screen-edge hit took.
+            Logger.Log($"P1-12: switch to [{Logger.MaskName(newDesMachineName)}] accepted ({LinkWatchdog.DescribeLink()}).");
 
             // PostMessage(mainForm.Handle, WM_SWITCH, IntPtr.Zero, IntPtr.Zero);
             if (newDesMachineID != DragDrop.DragMachine)

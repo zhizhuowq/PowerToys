@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation
+// Copyright (c) Microsoft Corporation
 // The Microsoft Corporation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -596,6 +596,7 @@ namespace MouseWithoutBorders.Class
             catch (EndOfStreamException)
             {
                 RetireAfterEof(tcp);
+                LinkWatchdog.NoteDrop("peer closed the message link (EOF)");
                 throw;
             }
             catch (ObjectDisposedException)
@@ -607,6 +608,7 @@ namespace MouseWithoutBorders.Class
             {
                 tcp.Retire();
                 string log = $"{nameof(TcpReceiveData)}: Exception reading from the socket: {tcp.MachineName}: {e.InnerException?.GetType()}/{e.Message}. (This is expected when the remote machine closes the connection during desktop switch or reconnection.)";
+                LinkWatchdog.NoteDrop("message link read failed: " + e.Message);
                 Logger.Log(log);
 
                 throw e.InnerException is SocketException se ? new ExpectedSocketException(se) : new ExpectedSocketException(log);
@@ -815,6 +817,7 @@ namespace MouseWithoutBorders.Class
         {
             string machineName = GetMachineNameFromSocket(s);
             Logger.Log($"New connection from client: [{Logger.MaskName(machineName)}].");
+            LinkWatchdog.NoteAccept(machineName);
             TcpSk tcp = AddTcpSocket(false, s, SocketStatus.Connecting, machineName);
             StartNewTcpServer(tcp, machineName);
         }
@@ -1236,6 +1239,7 @@ namespace MouseWithoutBorders.Class
                             else
                             {
                                 Logger.Log($"tcpClient.Connect: Unable to connect after a timeout: {Logger.MaskName(machineName)}:{Logger.MaskAddress(ip)} : {e.SocketErrorCode}");
+                                LinkWatchdog.NoteDial("timeout " + e.SocketErrorCode.ToString());
 
                                 string message = $"Connection timed out: {machineName}:{ip}";
 
@@ -1251,6 +1255,7 @@ namespace MouseWithoutBorders.Class
                     while (true);
 
                     Logger.LogDebug($"=====> Connected: {Logger.MaskEndpoint((IPEndPoint)tcpClient.Client.LocalEndPoint)} => {Logger.MaskName(machineName)}: {Logger.MaskAddress(ip)}");
+                    LinkWatchdog.NoteDial("connected to [" + Logger.MaskName(machineName) + "]");
 
                     // Sending/Receiving packages
                     MainTCPRoutine(tcp, machineName, true);
@@ -1522,6 +1527,7 @@ namespace MouseWithoutBorders.Class
                 try
                 {
                     DATA package = TcpReceiveData(currentTcp, out int receivedCount);
+                    LinkWatchdog.NoteReceived(currentTcp.MachineName);
                     if (currentTcp.IsRetired || ConnectionLifetime.IsCancellationRequested)
                     {
                         break;
