@@ -52,7 +52,10 @@ FileWatcher::FileWatcher(const std::wstring& path, std::function<void()> callbac
 
     if (!m_folder_change_reader)
     {
-        Logger::error(L"Failed to start folder change reader for path {}. {}", path, get_last_error_or_default(GetLastError()));
+        // FORK PATCH (MSVC 14.50 + fmt v11): a wide format string handed to
+        // spdlog's template overload decays to a runtime const wchar_t* and trips
+        // fmt's consteval check (C7595). Log a narrow, argument-free message.
+        Logger::error("Failed to start folder change reader");
     }
 }
 
