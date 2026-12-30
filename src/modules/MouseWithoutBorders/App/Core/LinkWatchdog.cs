@@ -42,6 +42,17 @@ internal static class LinkWatchdog
     private static long dropCount;
     private static long recoveryCount;
 
+    // FORK PATCH (P1-12b): per-package-type counters. "The peer's mouse cannot come over" needs a
+    // hard split between "nothing arrives", "input arrives but is not for us" and "input arrives and
+    // is injected" - the totals alone cannot tell those apart.
+    private static long rxMouse;
+    private static long rxKey;
+    private static long rxNext;
+    private static long rxHeartbeat;
+    private static long injectedMouse;
+    private static long injectedKey;
+    private static long injectionFailed;
+
     private static string lastDropReason = "-";
     private static string lastDialResult = "-";
 
@@ -72,6 +83,45 @@ internal static class LinkWatchdog
     {
         Interlocked.Exchange(ref lastSentTick, Common.GetTick());
         Interlocked.Increment(ref sentCount);
+    }
+
+    internal static void NoteMouseReceived()
+    {
+        Interlocked.Increment(ref rxMouse);
+    }
+
+    internal static void NoteKeyReceived()
+    {
+        Interlocked.Increment(ref rxKey);
+    }
+
+    internal static void NoteNextMachineReceived()
+    {
+        Interlocked.Increment(ref rxNext);
+    }
+
+    internal static void NoteHeartbeatReceived()
+    {
+        Interlocked.Increment(ref rxHeartbeat);
+    }
+
+    internal static void NoteInjection(bool isMouse, bool succeeded)
+    {
+        if (succeeded)
+        {
+            if (isMouse)
+            {
+                Interlocked.Increment(ref injectedMouse);
+            }
+            else
+            {
+                Interlocked.Increment(ref injectedKey);
+            }
+        }
+        else
+        {
+            Interlocked.Increment(ref injectionFailed);
+        }
     }
 
     internal static void NoteAccept(string machine)
@@ -167,7 +217,7 @@ internal static class LinkWatchdog
 
         return string.Format(
             CultureInfo.InvariantCulture,
-            "state sockets={0} established={1} noLinkFor={2}s recvAgo={3}s sentAgo={4}s recv={5} sent={6} accepts={7} drops={8} recoveries={9} dial='{10}' lastDrop='{11}' sk={12}",
+            "state sockets={0} established={1} noLinkFor={2}s recvAgo={3}s sentAgo={4}s recv={5} sent={6} accepts={7} drops={8} recoveries={9} rxMouse={10} rxKey={11} rxNext={12} rxBeat={13} injMouse={14} injKey={15} injFail={16} dial='{17}' lastDrop='{18}' sk={19}",
             total,
             established,
             silentFor / 1000,
@@ -178,6 +228,13 @@ internal static class LinkWatchdog
             Interlocked.Read(ref acceptCount),
             Interlocked.Read(ref dropCount),
             Interlocked.Read(ref recoveryCount),
+            Interlocked.Read(ref rxMouse),
+            Interlocked.Read(ref rxKey),
+            Interlocked.Read(ref rxNext),
+            Interlocked.Read(ref rxHeartbeat),
+            Interlocked.Read(ref injectedMouse),
+            Interlocked.Read(ref injectedKey),
+            Interlocked.Read(ref injectionFailed),
             lastDialResult,
             lastDropReason,
             detail.Length == 0 ? "-" : detail.ToString());

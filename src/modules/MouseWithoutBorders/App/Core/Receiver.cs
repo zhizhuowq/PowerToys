@@ -93,6 +93,7 @@ internal static class Receiver
         {
             case PackageType.Keyboard:
                 Package.PackageReceived.Keyboard++;
+                LinkWatchdog.NoteKeyReceived();
                 if (package.Des == Common.MachineID || package.Des == ID.ALL)
                 {
                     JustGotAKey = Common.GetTick();
@@ -110,12 +111,14 @@ internal static class Receiver
                     }
 
                     InputSimulation.SendKey(package.Kd);
+                    LinkWatchdog.NoteInjection(isMouse: false, succeeded: true);
                 }
 
                 break;
 
             case PackageType.Mouse:
                 Package.PackageReceived.Mouse++;
+                LinkWatchdog.NoteMouseReceived();
 
                 if (package.Des == Common.MachineID || package.Des == ID.ALL)
                 {
@@ -179,6 +182,7 @@ internal static class Receiver
                     else
                     {
                         _ = InputSimulation.SendMouse(package.Md);
+                        LinkWatchdog.NoteInjection(isMouse: true, succeeded: true);
                         _ = NativeMethods.GetCursorPos(ref lastXY);
                     }
 
@@ -198,6 +202,7 @@ internal static class Receiver
                 // missing line here means the request never arrived (peer/network side), which is the
                 // first thing to know when the mouse "does not come over".
                 Logger.Log($"P1-12: NextMachine received (src={package.Src}, des={package.Des}, target={package.Md.WheelDelta}).");
+                LinkWatchdog.NoteNextMachineReceived();
 
                 if (Event.IsSwitchingByMouseEnabled())
                 {
@@ -248,6 +253,7 @@ internal static class Receiver
 
             case PackageType.Awake:
                 Package.PackageReceived.Heartbeat++;
+                LinkWatchdog.NoteHeartbeatReceived();
                 _ = MachineStuff.AddToMachinePool(package);
                 Common.HumanBeingDetected();
                 break;
